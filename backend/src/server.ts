@@ -10,7 +10,10 @@ async function startServer() {
   try {
     let mongoUri = env.mongodbUri;
     if (!mongoUri && env.nodeEnv !== 'production' && process.env.USE_MEMORY_MONGO === 'true') {
-      const { MongoMemoryServer } = await import('mongodb-memory-server');
+      // Loaded dynamically via require so production builds without devDependencies still typecheck
+      const { MongoMemoryServer } = require('mongodb-memory-server') as {
+        MongoMemoryServer: { create: () => Promise<{ getUri: () => string }> };
+      };
       const memServer = await MongoMemoryServer.create();
       mongoUri = memServer.getUri();
       console.log('[AgentGuard] Started in-memory MongoDB for local development');
