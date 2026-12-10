@@ -5,6 +5,7 @@ import { Agent } from '../models/Agent';
 import { AuditLog } from '../models/AuditLog';
 import { Policy } from '../models/Policy';
 import { recordAuditEvent } from '../services/auditService';
+import { expireOverdueRequests, expireRequestIfOverdue } from '../services/expiryService';
 import { executeSimulatedAction } from '../services/simulatorService';
 import { assertTransition } from '../services/stateMachine';
 import { sendError, sendSuccess } from '../utils/response';
@@ -16,12 +17,8 @@ export async function getDashboard(
   next: NextFunction
 ): Promise<void> {
   try {
-    // Expire overdue pending requests on dashboard read for accurate metrics
-    const now = new Date();
-    await ActionRequest.updateMany(
-      { status: 'PENDING', expiresAt: { $lte: now } },
-      { $set: { status: 'EXPIRED' } }
-    );
+    // Expire overdue pending requests individually with audit events for accurate metrics
+    await expireOverdueRequests(new Date());
 
     const [
       statusCounts,
@@ -97,6 +94,8 @@ export async function getDashboard(
 
 export async function listRequests(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
+    await expireOverdueRequests(new Date());
+
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
     const skip = (page - 1) * limit;
@@ -192,20 +191,8 @@ export async function approveRequest(
     const adminEmail = req.admin?.email || 'admin';
 
     // First atomically mark as EXPIRED if it is PENDING and past expiresAt
-    const expiredDoc = await ActionRequest.findOneAndUpdate(
-      { _id: id, status: 'PENDING', expiresAt: { $lte: now } },
-      { $set: { status: 'EXPIRED' } },
-      { new: true }
-    );
-
+    const expiredDoc = await expireRequestIfOverdue(id, now, 'expiry-check');
     if (expiredDoc) {
-      await recordAuditEvent({
-        requestId: expiredDoc._id,
-        actorType: 'SYSTEM',
-        actorId: 'expiry-check',
-        event: 'ACTION_EXPIRED',
-        details: { expiredAt: expiredDoc.expiresAt?.toISOString() },
-      });
       sendError(res, 409, 'REQUEST_EXPIRED', 'Approval window has expired for this request');
       return;
     }
@@ -328,20 +315,8 @@ export async function rejectRequest(
     const adminEmail = req.admin?.email || 'admin';
 
     // Expire first if past expiresAt
-    const expiredDoc = await ActionRequest.findOneAndUpdate(
-      { _id: id, status: 'PENDING', expiresAt: { $lte: now } },
-      { $set: { status: 'EXPIRED' } },
-      { new: true }
-    );
-
+    const expiredDoc = await expireRequestIfOverdue(id, now, 'expiry-check');
     if (expiredDoc) {
-      await recordAuditEvent({
-        requestId: expiredDoc._id,
-        actorType: 'SYSTEM',
-        actorId: 'expiry-check',
-        event: 'ACTION_EXPIRED',
-        details: { expiredAt: expiredDoc.expiresAt?.toISOString() },
-      });
       sendError(res, 409, 'REQUEST_EXPIRED', 'Approval window has expired for this request');
       return;
     }

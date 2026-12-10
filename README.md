@@ -54,7 +54,9 @@ AgentGuard-Emergent/
 
 ### 1. Environment Variables
 
-Copy `.env.example` to `backend/.env` and `frontend/.env` (never commit `.env` files):
+Copy the separate example files to `backend/.env` and `frontend/.env` (never commit `.env` files):
+- `backend/.env.example` → `backend/.env`
+- `frontend/.env.example` → `frontend/.env`
 
 **Backend (`backend/.env`)**
 ```env
@@ -68,6 +70,8 @@ FRONTEND_ORIGIN=http://localhost:5173
 APPROVAL_TTL_MINUTES=30
 ```
 
+In `NODE_ENV=production`, the server validates `MONGODB_URI`, `JWT_SECRET` (32+ chars), `ADMIN_EMAIL`, `ADMIN_PASSWORD`, and `FRONTEND_ORIGIN` (explicit `http://` or `https://` origin, not `*`), and exits with a non-zero status if database connection or seeding fails.
+
 **Frontend (`frontend/.env`)**
 ```env
 VITE_API_BASE_URL=http://localhost:5000/api
@@ -80,12 +84,16 @@ cd backend && npm install
 cd ../frontend && npm install
 ```
 
-### 3. Seed Default Policies & Admin User
+### 3. Create the Initial Admin Account & Seed Default Policies
+
+Set `MONGODB_URI`, `ADMIN_EMAIL`, and a strong `ADMIN_PASSWORD` in `backend/.env`, then run:
 
 ```bash
 cd backend
 npm run seed
 ```
+
+`seed.ts` hashes `ADMIN_PASSWORD` with `bcryptjs` (cost factor 12) and inserts the admin user if it does not already exist, alongside the five default authorization policies (`read_customer`, `send_email`, `refund`, `delete_customer`, `delete_database`).
 
 ### 4. Run Locally
 
@@ -103,23 +111,30 @@ cd frontend && npm run dev
 # Automated unit + API integration tests
 cd backend && npm test
 
-# End-to-end scenario walkthrough (Scenarios 8–15)
-cd backend && npm run demo
+# End-to-end demo walkthrough (requires explicit credentials; no hardcoded fallback)
+# Uses ephemeral in-memory MongoDB if MONGODB_URI is unset
+cd backend
+ADMIN_EMAIL="admin@example.com" ADMIN_PASSWORD="YourStrongDemoPassword123!" JWT_SECRET="replace-with-a-32-char-or-longer-secret-key" npm run demo
 ```
 
 ## Deployment
 
+- **MongoDB Atlas:**
+  - Create a cluster and a least-privilege database user.
+  - Restrict Network Access to your Render backend's outbound IPs where possible.
+  - Copy the SRV connection string into `MONGODB_URI`.
 - **Backend (Render):**
   - Root directory: `backend`
-  - Build command: `npm install && npm run build`
+  - Build command: `npm ci && npm run build`
   - Start command: `npm start`
-  - Configure all backend environment variables (`NODE_ENV=production`, `MONGODB_URI`, `JWT_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `FRONTEND_ORIGIN`, `APPROVAL_TTL_MINUTES`).
+  - Configure all backend environment variables (`NODE_ENV=production`, `MONGODB_URI`, `JWT_SECRET` [32+ chars], `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `FRONTEND_ORIGIN=https://<your-vercel-app>.vercel.app`, `APPROVAL_TTL_MINUTES=30`).
 - **Frontend (Vercel):**
   - Root directory: `frontend`
   - Build command: `npm run build`
   - Output directory: `dist`
-  - Configure `VITE_API_BASE_URL=https://<your-render-backend>.onrender.com/api`
+  - Set `VITE_API_BASE_URL=https://<your-render-backend>.onrender.com/api` (used by Axios in `frontend/src/api/client.ts` to reach the Render API; leave as `http://localhost:5000/api` for local dev).
   - `frontend/vercel.json` is included for React Router SPA rewrites.
+  - Note on cross-origin sessions: because Vercel and Render are on separate domains, browsers may block third-party `HttpOnly` cookies on refresh; the frontend also stores the session JWT in `sessionStorage` and sends `Authorization: Bearer <token>` (cleared on logout, `401`, or tab close).
 
 ## Known Limitations (MVP)
 

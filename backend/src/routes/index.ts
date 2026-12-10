@@ -9,7 +9,7 @@ import {
   rejectRequest,
 } from '../controllers/adminController';
 import { createAgent, listAgents, revokeAgent } from '../controllers/agentController';
-import { listAuditLogs } from '../controllers/auditController';
+import { listAuditLogs, verifyAuditLogs } from '../controllers/auditController';
 import { getMe, login, logout } from '../controllers/authController';
 import { listPolicies, updatePolicy } from '../controllers/policyController';
 import { requireAdmin, requireAgent } from '../middleware/auth';
@@ -64,5 +64,6 @@ router.patch('/admin/policies/:id', requireAdmin, updatePolicy);
 
 // Admin audit logs (append-only; no update or delete endpoints)
 router.get('/admin/audit-logs', requireAdmin, listAuditLogs);
+router.get('/admin/audit-logs/verify', requireAdmin, verifyAuditLogs);
 
 export default router;

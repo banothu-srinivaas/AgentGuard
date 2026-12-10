@@ -3,16 +3,43 @@ import mongoose from 'mongoose';
 import { createApp } from '../app';
 import { seedAdminUser, seedDefaultPolicies } from '../services/seedService';
 
+export interface DemoConfig {
+  adminEmail: string;
+  adminPassword: string;
+  jwtSecret: string;
+  mongodbUri: string;
+}
+
+export function validateDemoConfig(env: NodeJS.ProcessEnv = process.env): DemoConfig {
+  const adminEmail = (env.ADMIN_EMAIL || '').trim().toLowerCase();
+  const adminPassword = env.ADMIN_PASSWORD || '';
+  const jwtSecret = env.JWT_SECRET || '';
+  const mongodbUri = (env.MONGODB_URI || '').trim();
+
+  if (!adminEmail) {
+    throw new Error('ADMIN_EMAIL environment variable is required to run the demo script.');
+  }
+  if (!adminPassword || adminPassword.length < 8) {
+    throw new Error(
+      'ADMIN_PASSWORD environment variable (at least 8 characters) is required to run the demo script.'
+    );
+  }
+  if (!jwtSecret || jwtSecret.length < 32) {
+    throw new Error(
+      'JWT_SECRET environment variable (at least 32 characters) is required to run the demo script.'
+    );
+  }
+
+  return { adminEmail, adminPassword, jwtSecret, mongodbUri };
+}
+
 async function runDemo() {
-  const demoEmail = process.env.ADMIN_EMAIL || 'admin@agentguard.demo';
-  const demoPassword = process.env.ADMIN_PASSWORD || 'DemoAdminPass!2026';
-  process.env.JWT_SECRET = process.env.JWT_SECRET || 'demo-secret-key-at-least-32-chars-long';
-  process.env.ADMIN_EMAIL = demoEmail;
-  process.env.ADMIN_PASSWORD = demoPassword;
+  const config = validateDemoConfig(process.env);
+  const hasPersistentUri = Boolean(config.mongodbUri);
 
   let mongoServer: MongoMemoryServer | null = null;
-  if (process.env.MONGODB_URI) {
-    await mongoose.connect(process.env.MONGODB_URI);
+  if (hasPersistentUri) {
+    await mongoose.connect(config.mongodbUri);
     console.log('[Demo] Connected to configured MONGODB_URI');
   } else {
     mongoServer = await MongoMemoryServer.create();
@@ -21,7 +48,9 @@ async function runDemo() {
   }
 
   await seedDefaultPolicies();
-  await seedAdminUser(demoEmail, demoPassword);
+  if (!hasPersistentUri) {
+    await seedAdminUser(config.adminEmail, config.adminPassword);
+  }
 
   const app = createApp();
   const server = app.listen(0);
@@ -45,8 +74,11 @@ async function runDemo() {
     console.log('\n--- 1. Admin Login ---');
     const login = await reqJson('/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ email: demoEmail, password: demoPassword }),
+      body: JSON.stringify({ email: config.adminEmail, password: config.adminPassword }),
     });
+    if (login.status !== 200) {
+      throw new Error(`Admin login failed (${login.status}): ${JSON.stringify(login.body)}`);
+    }
     const adminToken = login.body.data.token;
     console.log(`Admin logged in (${login.status}): ${login.body.data.admin.email}`);
 
@@ -183,7 +215,9 @@ async function runDemo() {
   }
 }
 
-runDemo().catch((err) => {
-  console.error('Demo failed:', err);
-  process.exit(1);
-});
+if (require.main === module) {
+  runDemo().catch((err) => {
+    console.error('Demo failed:', err instanceof Error ? err.message : err);
+    process.exit(1);
+  });
+}

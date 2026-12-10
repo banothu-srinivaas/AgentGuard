@@ -33,9 +33,10 @@ AgentGuard is a modular monolith composed of a React + TypeScript dashboard (`fr
    - `BLOCK` effect → `BLOCKED`
    - `ALLOW` effect → `APPROVED` → `EXECUTED` (or `FAILED`)
    - `APPROVAL` effect → if `autoApproveLimit > 0` and `amount <= autoApproveLimit`, `ALLOW` → `EXECUTED`; otherwise `PENDING` with `expiresAt`.
-4. **Human Approval / Rejection:**
+4. **Human Approval / Rejection & Expiry:**
    - `POST /api/admin/requests/:id/approve` atomically transitions `PENDING` (and non-expired) → `APPROVED`, logs `ACTION_APPROVED`, then runs `executeSimulatedAction` to transition `APPROVED` → `EXECUTED` (or `FAILED`).
    - `POST /api/admin/requests/:id/reject` atomically transitions `PENDING` → `REJECTED` without calling the simulator.
+   - Overdue `PENDING` requests are individually and atomically transitioned to `EXPIRED` with an `ACTION_EXPIRED` audit event (no silent bulk updates).
    - Terminal states (`EXECUTED`, `BLOCKED`, `REJECTED`, `EXPIRED`, `FAILED`) cannot transition further.
 
 ## Trust Boundaries

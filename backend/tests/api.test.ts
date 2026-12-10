@@ -7,6 +7,7 @@ import { ActionRequest } from '../src/models/ActionRequest';
 import { AuditLog } from '../src/models/AuditLog';
 import { Policy } from '../src/models/Policy';
 import * as simulatorService from '../src/services/simulatorService';
+import { recordAuditEvent, verifyAuditChain } from '../src/services/auditService';
 import { seedAdminUser, seedDefaultPolicies } from '../src/services/seedService';
 
 let mongoServer: MongoMemoryServer;
@@ -313,6 +314,148 @@ describe('AgentGuard API Integration Tests', () => {
       });
     expect(submitRes.status).toBe(201);
     expect(submitRes.body.data.status).toBe('EXECUTED');
+  });
+
+  it('Rejects agent identity or decision spoofing and isolates agent request reads', async () => {
+    // Attempt to spoof agentId, decision, status, or reviewedBy in body
+    const spoofRes = await request(app)
+      .post('/api/agent/actions')
+      .set('Authorization', `Bearer ${agentApiKey}`)
+      .set('Idempotency-Key', 'spoof-attempt-1')
+      .send({
+        action: 'read_customer',
+        resource: 'cust-1',
+        reason: 'Attempt spoofing',
+        agentId: '000000000000000000000000',
+        decision: 'ALLOW',
+        status: 'EXECUTED',
+      });
+    expect(spoofRes.status).toBe(400);
+    expect(spoofRes.body.error.code).toBe('VALIDATION_ERROR');
+
+    // Create a request with agent 1, then verify agent 2 cannot read it
+    const validRes = await request(app)
+      .post('/api/agent/actions')
+      .set('Authorization', `Bearer ${agentApiKey}`)
+      .set('Idempotency-Key', 'agent1-owned-req')
+      .send({
+        action: 'read_customer',
+        resource: 'cust-1',
+        reason: 'Agent 1 lookup',
+      });
+    expect(validRes.status).toBe(201);
+    const ownedRequestId = validRes.body.data.requestId;
+
+    const agent2Res = await request(app)
+      .post('/api/agents')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: 'Second Agent', description: 'Isolation test' });
+    expect(agent2Res.status).toBe(201);
+    const agent2Key = agent2Res.body.data.apiKey;
+
+    const crossRead = await request(app)
+      .get(`/api/agent/actions/${ownedRequestId}`)
+      .set('Authorization', `Bearer ${agent2Key}`);
+    expect(crossRead.status).toBe(403);
+  });
+
+  it('Creates ACTION_EXPIRED audit events when dashboard or requests sweep expires pending requests', async () => {
+    const submitRes = await request(app)
+      .post('/api/agent/actions')
+      .set('Authorization', `Bearer ${agentApiKey}`)
+      .set('Idempotency-Key', 'sweep-expiry-test-1')
+      .send({
+        action: 'refund',
+        resource: 'order-sweep-exp',
+        amount: 2200,
+        reason: 'Testing sweep expiry audit event',
+      });
+    expect(submitRes.status).toBe(202);
+    const requestId = submitRes.body.data.requestId;
+
+    await ActionRequest.updateOne(
+      { _id: requestId },
+      { $set: { expiresAt: new Date(Date.now() - 60_000) } }
+    );
+
+    const dashRes = await request(app)
+      .get('/api/admin/dashboard')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(dashRes.status).toBe(200);
+
+    const expiredReq = await ActionRequest.findById(requestId).lean();
+    expect(expiredReq?.status).toBe('EXPIRED');
+
+    const expiredLogs = await AuditLog.find({ requestId, event: 'ACTION_EXPIRED' }).lean();
+    expect(expiredLogs).toHaveLength(1);
+    expect(expiredLogs[0].details.agentId).toBe(agentId);
+    expect(expiredLogs[0].details.action).toBe('refund');
+    expect(expiredLogs[0].details.requestId).toBe(requestId);
+
+    // Subsequent sweep must not create duplicate ACTION_EXPIRED events
+    const listRes = await request(app)
+      .get('/api/admin/requests')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(listRes.status).toBe(200);
+
+    const expiredLogsAfter = await AuditLog.find({ requestId, event: 'ACTION_EXPIRED' }).lean();
+    expect(expiredLogsAfter).toHaveLength(1);
+  });
+
+  it('Maintains a valid hash chain under concurrent audit writes and detects tampering', async () => {
+    await Promise.all(
+      Array.from({ length: 10 }, (_, idx) =>
+        recordAuditEvent({
+          actorType: 'SYSTEM',
+          actorId: 'concurrency-test',
+          event: 'CONCURRENT_TEST_EVENT',
+          details: { seq: idx },
+        })
+      )
+    );
+
+    const checkValid = await verifyAuditChain();
+    expect(checkValid.valid).toBe(true);
+    expect(checkValid.total).toBeGreaterThanOrEqual(10);
+
+    // Simulate direct database tampering and verify detection
+    const lastLog = await AuditLog.findOne().sort({ createdAt: -1, _id: -1 });
+    expect(lastLog).toBeTruthy();
+    const originalActorId = lastLog!.actorId;
+    await AuditLog.updateOne({ _id: lastLog!._id }, { $set: { actorId: 'tampered-actor' } });
+
+    const checkTampered = await verifyAuditChain();
+    expect(checkTampered.valid).toBe(false);
+
+    // Restore actorId, then test broken previousHash detection
+    await AuditLog.updateOne({ _id: lastLog!._id }, { $set: { actorId: originalActorId } });
+    const originalPrevHash = lastLog!.previousHash;
+    await AuditLog.updateOne(
+      { _id: lastLog!._id },
+      { $set: { previousHash: '0000000000000000000000000000000000000000000000000000000000000000' } }
+    );
+
+    const checkBrokenPrev = await verifyAuditChain();
+    expect(checkBrokenPrev.valid).toBe(false);
+    expect(checkBrokenPrev.reason).toContain('previousHash mismatch');
+
+    // Restore original previousHash and verify via protected admin endpoint
+    await AuditLog.updateOne({ _id: lastLog!._id }, { $set: { previousHash: originalPrevHash } });
+
+    const verifyEndpoint = await request(app)
+      .get('/api/admin/audit-logs/verify')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(verifyEndpoint.status).toBe(200);
+    expect(verifyEndpoint.body.data.valid).toBe(true);
+  });
+
+  it('Restores admin session via Bearer token without cookies (cross-origin refresh)', async () => {
+    const meRes = await request(app)
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(meRes.status).toBe(200);
+    expect(meRes.body.data.email).toBe(TEST_ADMIN_EMAIL);
+    expect(meRes.body.data.role).toBe('ADMIN');
   });
 
   it('Rejects revoked agent key with 403', async () => {

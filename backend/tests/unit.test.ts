@@ -1,4 +1,6 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { getEnv } from '../src/config/env';
+import { validateDemoConfig } from '../src/scripts/demo';
 import { assertTransition, canTransition } from '../src/services/stateMachine';
 import { evaluateAction } from '../src/services/policyEngine';
 import { Policy } from '../src/models/Policy';
@@ -125,5 +127,99 @@ describe('Policy Engine Unit Tests', () => {
 
     expect(res.decision).toBe('REQUIRES_APPROVAL');
     expect(res.riskLevel).toBe('HIGH');
+  });
+});
+
+describe('Production Environment Validation Tests', () => {
+  const originalEnv = { ...process.env };
+
+  afterEach(() => {
+    process.env = { ...originalEnv };
+  });
+
+  function setValidProdEnv() {
+    process.env.NODE_ENV = 'production';
+    process.env.MONGODB_URI = 'mongodb+srv://user:pass@cluster.mongodb.net/agentguard';
+    process.env.JWT_SECRET = 'a-very-strong-production-jwt-secret-key-32-plus-chars';
+    process.env.ADMIN_EMAIL = 'admin@example.com';
+    process.env.ADMIN_PASSWORD = 'StrongProdPassword!123';
+    process.env.FRONTEND_ORIGIN = 'https://agentguard.vercel.app';
+  }
+
+  it('accepts valid production configuration', () => {
+    setValidProdEnv();
+    const cfg = getEnv();
+    expect(cfg.nodeEnv).toBe('production');
+    expect(cfg.frontendOrigin).toBe('https://agentguard.vercel.app');
+  });
+
+  it('rejects missing MONGODB_URI in production', () => {
+    setValidProdEnv();
+    process.env.MONGODB_URI = '';
+    expect(() => getEnv()).toThrow(/MONGODB_URI/);
+  });
+
+  it('rejects weak JWT_SECRET in production', () => {
+    setValidProdEnv();
+    process.env.JWT_SECRET = 'too-short';
+    expect(() => getEnv()).toThrow(/JWT_SECRET/);
+  });
+
+  it('rejects missing ADMIN_EMAIL or ADMIN_PASSWORD in production', () => {
+    setValidProdEnv();
+    process.env.ADMIN_PASSWORD = '';
+    expect(() => getEnv()).toThrow(/ADMIN_EMAIL and ADMIN_PASSWORD/);
+  });
+
+  it('rejects missing, wildcard, or invalid FRONTEND_ORIGIN in production', () => {
+    setValidProdEnv();
+    process.env.FRONTEND_ORIGIN = '';
+    expect(() => getEnv()).toThrow(/FRONTEND_ORIGIN/);
+
+    process.env.FRONTEND_ORIGIN = '*';
+    expect(() => getEnv()).toThrow(/FRONTEND_ORIGIN/);
+
+    process.env.FRONTEND_ORIGIN = 'not-a-valid-url';
+    expect(() => getEnv()).toThrow(/Invalid FRONTEND_ORIGIN/);
+
+    process.env.FRONTEND_ORIGIN = 'ftp://agentguard.vercel.app';
+    expect(() => getEnv()).toThrow(/http or https/);
+  });
+});
+
+describe('Demo Script Credential Validation Tests', () => {
+  it('accepts valid explicit demo credentials', () => {
+    const cfg = validateDemoConfig({
+      ADMIN_EMAIL: 'Admin@Example.com',
+      ADMIN_PASSWORD: 'StrongDemoPassword!123',
+      JWT_SECRET: 'explicit-demo-jwt-secret-with-32-plus-characters',
+    });
+    expect(cfg.adminEmail).toBe('admin@example.com');
+    expect(cfg.adminPassword).toBe('StrongDemoPassword!123');
+  });
+
+  it('rejects missing ADMIN_EMAIL, ADMIN_PASSWORD, or weak JWT_SECRET', () => {
+    expect(() =>
+      validateDemoConfig({
+        ADMIN_PASSWORD: 'StrongDemoPassword!123',
+        JWT_SECRET: 'explicit-demo-jwt-secret-with-32-plus-characters',
+      })
+    ).toThrow(/ADMIN_EMAIL/);
+
+    expect(() =>
+      validateDemoConfig({
+        ADMIN_EMAIL: 'admin@example.com',
+        ADMIN_PASSWORD: 'short',
+        JWT_SECRET: 'explicit-demo-jwt-secret-with-32-plus-characters',
+      })
+    ).toThrow(/ADMIN_PASSWORD/);
+
+    expect(() =>
+      validateDemoConfig({
+        ADMIN_EMAIL: 'admin@example.com',
+        ADMIN_PASSWORD: 'StrongDemoPassword!123',
+        JWT_SECRET: 'too-short',
+      })
+    ).toThrow(/JWT_SECRET/);
   });
 });

@@ -53,3 +53,4 @@ Retrieves status of an action request owned by the authenticated agent (`403` if
 - `GET /api/admin/policies` — Lists all authorization policies
 - `PATCH /api/admin/policies/:id` — Updates `effect`, `autoApproveLimit`, `enabled`, or `description`
 - `GET /api/admin/audit-logs` — Paginated/filterable append-only audit logs (`event`, `actorType`, `requestId`, `search`, `page`, `limit`)
+- `GET /api/admin/audit-logs/verify` — Verifies the tamper-evident hash chain across all audit log entries (`{ valid, total, brokenAtIndex?, reason? }`)

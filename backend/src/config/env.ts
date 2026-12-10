@@ -21,7 +21,7 @@ export function getEnv(): EnvConfig {
   const jwtSecret = process.env.JWT_SECRET || '';
   const adminEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
   const adminPassword = process.env.ADMIN_PASSWORD || '';
-  const frontendOrigin = process.env.FRONTEND_ORIGIN || 'http://localhost:5173';
+  const frontendOrigin = (process.env.FRONTEND_ORIGIN || (nodeEnv === 'production' ? '' : 'http://localhost:5173')).trim();
   const approvalTtlMinutes = Number(process.env.APPROVAL_TTL_MINUTES || 30);
 
   if (nodeEnv === 'production') {
@@ -31,6 +31,20 @@ export function getEnv(): EnvConfig {
     }
     if (!adminEmail || !adminPassword) {
       throw new Error('ADMIN_EMAIL and ADMIN_PASSWORD are required in production');
+    }
+    if (!frontendOrigin || frontendOrigin === '*') {
+      throw new Error('FRONTEND_ORIGIN must be an explicit origin URL in production (cannot be empty or "*")');
+    }
+    for (const origin of frontendOrigin.split(',').map((o) => o.trim()).filter(Boolean)) {
+      let parsed: URL;
+      try {
+        parsed = new URL(origin);
+      } catch {
+        throw new Error(`Invalid FRONTEND_ORIGIN URL in production: "${origin}"`);
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error(`FRONTEND_ORIGIN must use http or https in production: "${origin}"`);
+      }
     }
   }
 

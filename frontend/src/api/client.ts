@@ -20,18 +20,56 @@ export const apiClient = axios.create({
   },
 });
 
+const SESSION_TOKEN_KEY = 'ag_admin_session';
 let inMemoryToken: string | null = null;
+
+function readSessionToken(): string | null {
+  try {
+    return typeof window !== 'undefined' ? window.sessionStorage.getItem(SESSION_TOKEN_KEY) : null;
+  } catch {
+    return null;
+  }
+}
 
 export function setAuthToken(token: string | null) {
   inMemoryToken = token;
+  try {
+    if (typeof window !== 'undefined') {
+      if (token) {
+        window.sessionStorage.setItem(SESSION_TOKEN_KEY, token);
+      } else {
+        window.sessionStorage.removeItem(SESSION_TOKEN_KEY);
+      }
+    }
+  } catch {
+    // Ignore storage errors in restricted environments
+  }
+}
+
+export function getAuthToken(): string | null {
+  if (!inMemoryToken) {
+    inMemoryToken = readSessionToken();
+  }
+  return inMemoryToken;
 }
 
 apiClient.interceptors.request.use((config) => {
-  if (inMemoryToken) {
-    config.headers.Authorization = `Bearer ${inMemoryToken}`;
+  const token = getAuthToken();
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`;
   }
   return config;
 });
+
+apiClient.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (axios.isAxiosError(error) && error.response?.status === 401) {
+      setAuthToken(null);
+    }
+    return Promise.reject(error);
+  }
+);
 
 export function getErrorMessage(err: unknown, fallback = 'Something went wrong'): string {
   if (axios.isAxiosError(err)) {
@@ -51,8 +89,11 @@ export const authApi = {
     return res.data.data;
   },
   logout: async () => {
-    await apiClient.post('/auth/logout');
-    setAuthToken(null);
+    try {
+      await apiClient.post('/auth/logout');
+    } finally {
+      setAuthToken(null);
+    }
   },
   me: async () => {
     const res = await apiClient.get<{ success: true; data: AdminUser }>('/auth/me');

@@ -1,6 +1,7 @@
 import { NextFunction, Request, Response } from 'express';
 import mongoose from 'mongoose';
 import { AuditLog } from '../models/AuditLog';
+import { verifyAuditChain } from '../services/auditService';
 import { sendSuccess } from '../utils/response';
 
 export async function listAuditLogs(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -41,6 +42,19 @@ export async function listAuditLogs(req: Request, res: Response, next: NextFunct
         totalPages: Math.max(1, Math.ceil(total / limit)),
       },
     });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function verifyAuditLogs(
+  _req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const verification = await verifyAuditChain();
+    sendSuccess(res, verification);
   } catch (err) {
     next(err);
   }

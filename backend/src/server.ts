@@ -1,5 +1,5 @@
 import { createApp } from './app';
-import { connectDB } from './config/db';
+import { connectDB, disconnectDB } from './config/db';
 import { getEnv } from './config/env';
 import { seedAdminUser, seedDefaultPolicies } from './services/seedService';
 
@@ -25,14 +25,29 @@ async function startServer() {
     }
   } catch (err) {
     console.error(
-      '[AgentGuard] Failed to connect to MongoDB. Server will start in fail-closed degraded state:',
+      '[AgentGuard] Startup failed during database connection or seeding:',
       err instanceof Error ? err.message : err
     );
+    if (env.nodeEnv === 'production') {
+      process.exit(1);
+    }
+    console.error('[AgentGuard] Development mode: continuing in fail-closed degraded state.');
   }
 
-  app.listen(env.port, () => {
+  const server = app.listen(env.port, () => {
     console.log(`[AgentGuard] API server listening on http://localhost:${env.port}`);
   });
+
+  const shutdown = async (signal: string) => {
+    console.log(`[AgentGuard] Received ${signal}; shutting down gracefully...`);
+    server.close(async () => {
+      await disconnectDB().catch(() => {});
+      process.exit(0);
+    });
+  };
+
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
 }
 
 startServer();
